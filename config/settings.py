@@ -318,6 +318,9 @@ class Settings:
     risk_daily_loss_limit_pct: float = 3.0  # % of day-start balance; 0 = off
     risk_max_drawdown_pct: float = 8.0      # % below equity peak; 0 = off
     risk_max_consecutive_losses: int = 3    # 0 = off
+    # After a loss streak, pause new trades for this many hours (0 = until
+    # manual reset). Prevents a permanent deadlock with no new trades closing.
+    risk_streak_pause_hours: float = 6.0
     # ── Risk-based position sizing ──
     risk_sizing_enabled: bool = False
     risk_per_trade_pct: float = 0.5         # % of equity risked per trade
@@ -477,6 +480,7 @@ def load_settings() -> Settings:
     risk_daily_loss_limit_pct = float(os.getenv("RISK_DAILY_LOSS_LIMIT_PCT", "3.0"))
     risk_max_drawdown_pct = float(os.getenv("RISK_MAX_DRAWDOWN_PCT", "8.0"))
     risk_max_consecutive_losses = int(os.getenv("RISK_MAX_CONSECUTIVE_LOSSES", "3"))
+    risk_streak_pause_hours = float(os.getenv("RISK_STREAK_PAUSE_HOURS", "6.0"))
     risk_sizing_enabled = os.getenv("RISK_SIZING_ENABLED", "false").lower() == "true"
     risk_per_trade_pct = float(os.getenv("RISK_PER_TRADE_PCT", "0.5"))
     risk_max_trade_size = float(os.getenv("RISK_MAX_TRADE_SIZE", "0.05"))
@@ -649,6 +653,7 @@ def load_settings() -> Settings:
         risk_daily_loss_limit_pct=risk_daily_loss_limit_pct,
         risk_max_drawdown_pct=risk_max_drawdown_pct,
         risk_max_consecutive_losses=risk_max_consecutive_losses,
+        risk_streak_pause_hours=risk_streak_pause_hours,
         risk_sizing_enabled=risk_sizing_enabled,
         risk_per_trade_pct=risk_per_trade_pct,
         risk_max_trade_size=risk_max_trade_size,

@@ -127,12 +127,12 @@ class RiskGuard:
             )
             return RiskDecision(False, "daily_loss_limit", details)
 
-        # ── Consecutive losses ──
+        # ── Consecutive losses (time-limited pause) ──
         max_streak = self.settings.risk_max_consecutive_losses
         if max_streak > 0:
             with get_session() as session:
                 recent = (
-                    session.query(TradeLog.final_pnl)
+                    session.query(TradeLog.final_pnl, TradeLog.closed_at)
                     .filter(
                         TradeLog.closed_at.isnot(None),
                         TradeLog.final_pnl.isnot(None),
@@ -142,18 +142,31 @@ class RiskGuard:
                     .all()
                 )
             streak = 0
-            for (pnl,) in recent:
+            for pnl, _closed_at in recent:
                 if pnl is not None and pnl < 0:
                     streak += 1
                 else:
                     break
             details["consecutive_losses"] = streak
             if streak >= max_streak:
-                logger.warning(
-                    "Risk guard: %d consecutive losses >= limit %d — blocking new trades",
-                    streak, max_streak,
-                )
-                return RiskDecision(False, "consecutive_losses", details)
+                pause_hours = self.settings.risk_streak_pause_hours
+                last_loss_at = recent[0][1]
+                remaining_h = 0.0
+                if pause_hours > 0 and last_loss_at is not None:
+                    elapsed_h = (
+                        _utcnow_naive() - last_loss_at
+                    ).total_seconds() / 3600.0
+                    remaining_h = pause_hours - elapsed_h
+                    details["streak_pause_remaining_hours"] = round(
+                        max(0.0, remaining_h), 2
+                    )
+                if pause_hours <= 0 or remaining_h > 0:
+                    logger.warning(
+                        "Risk guard: %d consecutive losses (limit %d) — "
+                        "new trades paused for %.1f more hours",
+                        streak, max_streak, max(0.0, remaining_h),
+                    )
+                    return RiskDecision(False, "consecutive_losses", details)
 
         # ── Peak equity drawdown (persisted across restarts) ──
         peak_key = f"{_PEAK_EQUITY_PREFIX}{login}"

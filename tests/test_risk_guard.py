@@ -93,6 +93,7 @@ def _guarded(**overrides):
         "risk_daily_loss_limit_pct": 3.0,
         "risk_max_drawdown_pct": 8.0,
         "risk_max_consecutive_losses": 3,
+        "risk_streak_pause_hours": 6.0,
         "risk_sizing_enabled": True,
         "risk_per_trade_pct": 1.0,
         "risk_max_trade_size": 1.0,
@@ -196,6 +197,23 @@ class AccountChecksTest(RiskGuardTestBase):
         decision = guard.check_account(FakeClient())
         self.assertFalse(decision.allowed)
         self.assertEqual(decision.reason, "consecutive_losses")
+        self.assertGreater(decision.details["streak_pause_remaining_hours"], 0)
+
+    def test_old_loss_streak_allows_after_pause(self):
+        guard = RiskGuard(
+            _guarded(
+                risk_daily_loss_limit_pct=0,
+                risk_max_drawdown_pct=0,
+                risk_max_consecutive_losses=3,
+                risk_streak_pause_hours=6.0,
+            )
+        )
+        now = _utcnow()
+        self._add_trade(-10.0, closed_at=now - timedelta(hours=10))
+        self._add_trade(-20.0, closed_at=now - timedelta(hours=9))
+        self._add_trade(-30.0, closed_at=now - timedelta(hours=8))
+        decision = guard.check_account(FakeClient())
+        self.assertTrue(decision.allowed)
 
     def test_win_breaks_loss_streak(self):
         guard = RiskGuard(
