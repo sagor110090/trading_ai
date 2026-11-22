@@ -2,7 +2,7 @@
 
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import pandas as pd
@@ -451,6 +451,97 @@ class MT5Client:
         )
         margin = mt5.order_calc_margin(order_type, broker_symbol, float(volume), float(price))
         return float(margin) if margin is not None else None
+
+    def get_realized_pnl_since(self, since_utc: datetime) -> Optional[float]:
+        """Sum realized P&L (profit+swap+commission+fee) since a UTC time.
+
+        Values come from MT5 deal history and are in the ACCOUNT currency
+        (e.g. BDT) — this is the authoritative source for the daily-loss
+        circuit breaker. Returns None if history is unavailable.
+        """
+        self._ensure_connected()
+        mt5 = self._mt5
+        from_ts = int(
+            since_utc.replace(tzinfo=timezone.utc).timestamp()
+            if since_utc.tzinfo is None
+            else since_utc.timestamp()
+        )
+        to_ts = int(datetime.now(timezone.utc).timestamp()) + 60
+        deals = mt5.history_deals_get(from_ts, to_ts)
+        if deals is None:
+            return None
+        total = 0.0
+        for deal in deals:
+            if deal.type not in (mt5.DEAL_TYPE_BUY, mt5.DEAL_TYPE_SELL):
+                continue  # skip balance/credit operations
+            total += (
+                float(deal.profit)
+                + float(deal.swap)
+                + float(deal.commission)
+                + float(getattr(deal, "fee", 0.0) or 0.0)
+            )
+        return total
+
+    def get_net_cash_flow(self) -> Optional[float]:
+        """Sum deposits/withdrawals (balance operations) in ACCOUNT currency.
+
+        Used to make the drawdown breaker cash-flow neutral: a withdrawal must
+        not look like a trading loss. Returns None if history is unavailable.
+        """
+        self._ensure_connected()
+        mt5 = self._mt5
+        now = datetime.now(timezone.utc)
+        from_ts = int((now - timedelta(days=3650)).timestamp())
+        to_ts = int(now.timestamp()) + 60
+        deals = mt5.history_deals_get(from_ts, to_ts)
+        if deals is None:
+            return None
+        total = 0.0
+        for deal in deals:
+            if deal.type == mt5.DEAL_TYPE_BALANCE:
+                total += float(deal.profit)
+        return total
+
+    def get_recent_closed_trades(
+        self, limit: int = 20, lookback_days: int = 60
+    ) -> Optional[list[tuple[float, datetime]]]:
+        """Return the most recent closing deals as (pnl, closed_at_utc).
+
+        P&L values are in the ACCOUNT currency (MT5 deal history). Used by
+        the consecutive-loss circuit breaker — TradeLog P&L is price-based
+        and not reliable for this. Returns None if history is unavailable.
+        """
+        self._ensure_connected()
+        mt5 = self._mt5
+        now = datetime.now(timezone.utc)
+        from_ts = int((now - timedelta(days=lookback_days)).timestamp())
+        to_ts = int(now.timestamp()) + 60
+        deals = mt5.history_deals_get(from_ts, to_ts)
+        if deals is None:
+            return None
+        closing_entries = {
+            mt5.DEAL_ENTRY_OUT,
+            mt5.DEAL_ENTRY_OUT_BY,
+            mt5.DEAL_ENTRY_INOUT,
+        }
+        trades: list[tuple[float, datetime]] = []
+        for deal in deals:
+            if deal.type not in (mt5.DEAL_TYPE_BUY, mt5.DEAL_TYPE_SELL):
+                continue
+            if deal.entry not in closing_entries:
+                continue
+            pnl = (
+                float(deal.profit)
+                + float(deal.swap)
+                + float(deal.commission)
+                + float(getattr(deal, "fee", 0.0) or 0.0)
+            )
+            closed_at = datetime.fromtimestamp(int(deal.time), tz=timezone.utc).replace(
+                tzinfo=None
+            )
+            trades.append((pnl, closed_at))
+        trades.sort(key=lambda item: item[1], reverse=True)
+        return trades[:limit]
 
     def get_positions(self) -> list:
         """Get all open positions."""

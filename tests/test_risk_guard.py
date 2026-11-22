@@ -49,12 +49,30 @@ class FakeClient:
         free_margin: float = 9000.0,
         login: int = 111,
         margin_per_lot: float = 100.0,
+        realized_pnl: float = None,
+        recent_closed: list = None,
+        net_cash_flow: float = 0.0,
     ) -> None:
         self.equity = equity
         self.balance = balance
         self.free_margin = free_margin
         self.login = login
         self.margin_per_lot = margin_per_lot
+        # None = MT5 history unavailable -> guard falls back to trade_log
+        self.realized_pnl = realized_pnl
+        self.recent_closed = recent_closed
+        self.net_cash_flow = net_cash_flow
+
+    def get_realized_pnl_since(self, since_utc):
+        return self.realized_pnl
+
+    def get_recent_closed_trades(self, limit: int = 20):
+        if self.recent_closed is None:
+            return None
+        return self.recent_closed[:limit]
+
+    def get_net_cash_flow(self):
+        return self.net_cash_flow
 
     def get_account_info(self):
         return {
@@ -148,11 +166,39 @@ class AccountChecksTest(RiskGuardTestBase):
                 risk_max_consecutive_losses=0,
             )
         )
-        self._add_trade(-400.0)  # 4% of the 10000 day-start balance
-        decision = guard.check_account(FakeClient(equity=9600.0, balance=9600.0))
+        decision = guard.check_account(
+            FakeClient(equity=9600.0, balance=9600.0, realized_pnl=-400.0)
+        )  # 4% of the 10000 day-start balance
         self.assertFalse(decision.allowed)
         self.assertEqual(decision.reason, "daily_loss_limit")
         self.assertAlmostEqual(decision.details["daily_loss_pct"], 4.0, places=1)
+
+    def test_daily_loss_falls_back_to_trade_log(self):
+        guard = RiskGuard(
+            _guarded(
+                risk_daily_loss_limit_pct=3.0,
+                risk_max_drawdown_pct=0,
+                risk_max_consecutive_losses=0,
+            )
+        )
+        self._add_trade(-400.0)  # fallback source when MT5 history is unavailable
+        decision = guard.check_account(FakeClient(equity=9600.0, balance=9600.0))
+        self.assertFalse(decision.allowed)
+        self.assertEqual(decision.reason, "daily_loss_limit")
+
+    def test_mt5_history_takes_precedence_over_trade_log(self):
+        guard = RiskGuard(
+            _guarded(
+                risk_daily_loss_limit_pct=3.0,
+                risk_max_drawdown_pct=0,
+                risk_max_consecutive_losses=0,
+            )
+        )
+        self._add_trade(-400.0)  # stale, price-based row that must be ignored
+        decision = guard.check_account(
+            FakeClient(equity=9990.0, balance=9990.0, realized_pnl=-10.0)
+        )
+        self.assertTrue(decision.allowed)
 
     def test_daily_loss_within_limit_allows(self):
         guard = RiskGuard(
@@ -162,8 +208,9 @@ class AccountChecksTest(RiskGuardTestBase):
                 risk_max_consecutive_losses=0,
             )
         )
-        self._add_trade(-200.0)  # 2% of the 10000 day-start balance
-        decision = guard.check_account(FakeClient(equity=9800.0, balance=9800.0))
+        decision = guard.check_account(
+            FakeClient(equity=9800.0, balance=9800.0, realized_pnl=-200.0)
+        )  # 2% of the 10000 day-start balance
         self.assertTrue(decision.allowed)
 
     def test_max_drawdown_blocks(self):
@@ -182,6 +229,29 @@ class AccountChecksTest(RiskGuardTestBase):
         self.assertEqual(decision.reason, "max_drawdown")
         self.assertAlmostEqual(decision.details["drawdown_pct"], 10.0, places=1)
 
+    def test_withdrawal_is_not_counted_as_drawdown(self):
+        guard = RiskGuard(
+            _guarded(
+                risk_daily_loss_limit_pct=0,
+                risk_max_drawdown_pct=8.0,
+                risk_max_consecutive_losses=0,
+            )
+        )
+        # Establish the peak on trading equity (no cash flow).
+        self.assertTrue(
+            guard.check_account(
+                FakeClient(equity=10000.0, balance=10000.0, net_cash_flow=0.0)
+            ).allowed
+        )
+        # Withdraw 2000: equity drops to 8000, but the peak is shifted down by
+        # the same amount -> no drawdown, trading allowed.
+        decision = guard.check_account(
+            FakeClient(equity=8000.0, balance=8000.0, net_cash_flow=-2000.0)
+        )
+        self.assertTrue(decision.allowed)
+        self.assertAlmostEqual(decision.details["peak_equity"], 8000.0, places=2)
+        self.assertAlmostEqual(decision.details["drawdown_pct"], 0.0, places=2)
+
     def test_consecutive_losses_block(self):
         guard = RiskGuard(
             _guarded(
@@ -191,10 +261,12 @@ class AccountChecksTest(RiskGuardTestBase):
             )
         )
         now = _utcnow()
-        self._add_trade(-10.0, closed_at=now - timedelta(hours=3))
-        self._add_trade(-20.0, closed_at=now - timedelta(hours=2))
-        self._add_trade(-30.0, closed_at=now - timedelta(hours=1))
-        decision = guard.check_account(FakeClient())
+        recent = [
+            (-30.0, now - timedelta(hours=1)),
+            (-20.0, now - timedelta(hours=2)),
+            (-10.0, now - timedelta(hours=3)),
+        ]
+        decision = guard.check_account(FakeClient(recent_closed=recent))
         self.assertFalse(decision.allowed)
         self.assertEqual(decision.reason, "consecutive_losses")
         self.assertGreater(decision.details["streak_pause_remaining_hours"], 0)
@@ -209,10 +281,12 @@ class AccountChecksTest(RiskGuardTestBase):
             )
         )
         now = _utcnow()
-        self._add_trade(-10.0, closed_at=now - timedelta(hours=10))
-        self._add_trade(-20.0, closed_at=now - timedelta(hours=9))
-        self._add_trade(-30.0, closed_at=now - timedelta(hours=8))
-        decision = guard.check_account(FakeClient())
+        recent = [
+            (-30.0, now - timedelta(hours=8)),
+            (-20.0, now - timedelta(hours=9)),
+            (-10.0, now - timedelta(hours=10)),
+        ]
+        decision = guard.check_account(FakeClient(recent_closed=recent))
         self.assertTrue(decision.allowed)
 
     def test_win_breaks_loss_streak(self):
@@ -224,10 +298,12 @@ class AccountChecksTest(RiskGuardTestBase):
             )
         )
         now = _utcnow()
-        self._add_trade(-10.0, closed_at=now - timedelta(hours=3))
-        self._add_trade(-20.0, closed_at=now - timedelta(hours=2))
-        self._add_trade(50.0, closed_at=now - timedelta(hours=1))
-        decision = guard.check_account(FakeClient())
+        recent = [
+            (50.0, now - timedelta(hours=1)),
+            (-20.0, now - timedelta(hours=2)),
+            (-10.0, now - timedelta(hours=3)),
+        ]
+        decision = guard.check_account(FakeClient(recent_closed=recent))
         self.assertTrue(decision.allowed)
 
 

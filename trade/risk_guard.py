@@ -32,7 +32,8 @@ from data.models import SystemState, TradeLog
 
 logger = logging.getLogger(__name__)
 
-_PEAK_EQUITY_PREFIX = "peak_equity:"
+_PEAK_EQUITY_PREFIX = "equity_peak:"
+_CASH_FLOW_PREFIX = "cash_flow:"
 
 
 @dataclass(frozen=True)
@@ -97,18 +98,35 @@ class RiskGuard:
             "currency": account.get("currency", ""),
         }
 
-        # ── Daily realized P&L ──
+        # ── Daily realized P&L (account currency) ──
+        # Prefer MT5 deal history: TradeLog.final_pnl is price-distance based
+        # (quote currency, and ignores contract size), so it is NOT suitable
+        # for account-currency loss limits.
         day_start = _utcnow_naive().replace(hour=0, minute=0, second=0, microsecond=0)
-        with get_session() as session:
-            pnl_today = (
-                session.query(func.coalesce(func.sum(TradeLog.final_pnl), 0.0))
-                .filter(
-                    TradeLog.closed_at >= day_start,
-                    TradeLog.final_pnl.isnot(None),
-                )
-                .scalar()
-                or 0.0
+        pnl_today = None
+        history_getter = getattr(client, "get_realized_pnl_since", None)
+        if callable(history_getter):
+            try:
+                pnl_today = history_getter(day_start)
+            except Exception as exc:  # never let history lookup break trading
+                logger.warning("Risk guard: MT5 P&L lookup failed: %s", exc)
+                pnl_today = None
+
+        if pnl_today is None:
+            logger.warning(
+                "Risk guard: falling back to trade_log P&L (may not be in "
+                "account currency)"
             )
+            with get_session() as session:
+                pnl_today = (
+                    session.query(func.coalesce(func.sum(TradeLog.final_pnl), 0.0))
+                    .filter(
+                        TradeLog.closed_at >= day_start,
+                        TradeLog.final_pnl.isnot(None),
+                    )
+                    .scalar()
+                    or 0.0
+                )
 
         day_start_balance = balance - float(pnl_today)
         daily_loss_pct = (
@@ -130,17 +148,31 @@ class RiskGuard:
         # ── Consecutive losses (time-limited pause) ──
         max_streak = self.settings.risk_max_consecutive_losses
         if max_streak > 0:
-            with get_session() as session:
-                recent = (
-                    session.query(TradeLog.final_pnl, TradeLog.closed_at)
-                    .filter(
-                        TradeLog.closed_at.isnot(None),
-                        TradeLog.final_pnl.isnot(None),
+            recent = None
+            trades_getter = getattr(client, "get_recent_closed_trades", None)
+            if callable(trades_getter):
+                try:
+                    recent = trades_getter(max_streak)
+                except Exception as exc:
+                    logger.warning(
+                        "Risk guard: MT5 closed-deals lookup failed: %s", exc
                     )
-                    .order_by(TradeLog.closed_at.desc(), TradeLog.id.desc())
-                    .limit(max_streak)
-                    .all()
+                    recent = None
+            if recent is None:
+                logger.warning(
+                    "Risk guard: falling back to trade_log for the loss streak"
                 )
+                with get_session() as session:
+                    recent = (
+                        session.query(TradeLog.final_pnl, TradeLog.closed_at)
+                        .filter(
+                            TradeLog.closed_at.isnot(None),
+                            TradeLog.final_pnl.isnot(None),
+                        )
+                        .order_by(TradeLog.closed_at.desc(), TradeLog.id.desc())
+                        .limit(max_streak)
+                        .all()
+                    )
             streak = 0
             for pnl, _closed_at in recent:
                 if pnl is not None and pnl < 0:
@@ -168,20 +200,42 @@ class RiskGuard:
                     )
                     return RiskDecision(False, "consecutive_losses", details)
 
-        # ── Peak equity drawdown (persisted across restarts) ──
+        # ── Peak equity drawdown (cash-flow neutral, persisted) ──
+        # Deposits/withdrawals move equity without being trading losses.
+        # The stored peak is shifted by the change in net cash flow since the
+        # last check, so cash movements neither create nor mask drawdowns.
+        net_cash = None
+        cash_getter = getattr(client, "get_net_cash_flow", None)
+        if callable(cash_getter):
+            try:
+                net_cash = cash_getter()
+            except Exception as exc:
+                logger.warning("Risk guard: cash-flow lookup failed: %s", exc)
+
         peak_key = f"{_PEAK_EQUITY_PREFIX}{login}"
+        cf_key = f"{_CASH_FLOW_PREFIX}{login}"
         with get_session() as session:
-            stored_peak = _get_state(session, peak_key)
-            peak = float(stored_peak) if stored_peak else equity
-            if equity > peak:
+            stored_peak_raw = _get_state(session, peak_key)
+            stored_cf_raw = _get_state(session, cf_key)
+            if stored_peak_raw is None or net_cash is None:
                 peak = equity
+                cf_baseline = net_cash if net_cash is not None else 0.0
+            else:
+                stored_peak = float(stored_peak_raw)
+                stored_cf = float(stored_cf_raw) if stored_cf_raw else 0.0
+                peak = stored_peak + (net_cash - stored_cf)
+                cf_baseline = net_cash
+                if equity > peak:
+                    peak = equity
             try:
                 _set_state(session, peak_key, f"{peak:.2f}")
+                _set_state(session, cf_key, f"{cf_baseline:.2f}")
             except Exception as exc:  # persistence must never block trading
                 logger.warning("Risk guard: could not persist peak equity: %s", exc)
 
-        drawdown_pct = ((peak - equity) / peak * 100.0) if peak > 0 else 0.0
+        details["net_cash_flow"] = round(net_cash, 2) if net_cash is not None else None
         details["peak_equity"] = round(peak, 2)
+        drawdown_pct = (((peak - equity) / peak) * 100.0) if peak > 0 else 0.0
         details["drawdown_pct"] = round(drawdown_pct, 2)
 
         max_dd = self.settings.risk_max_drawdown_pct
