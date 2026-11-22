@@ -61,6 +61,7 @@ from trade.executor import (
 )
 from trade.position_manager import PositionManager
 from trade.position_monitor import PositionMonitor
+from trade.risk_guard import RiskGuard
 from trade.weekly_close import check_weekly_close_status
 from rich.panel import Panel
 from verification.verifier import verify_pending_signals
@@ -83,7 +84,11 @@ def _authenticate_client(client) -> bool:
             # Display account info
             account = client.get_account_info()
             if account:
-                console.print(f"[dim]  Balance: ${account['balance']:.2f} | Equity: ${account['equity']:.2f}[/]")
+                currency = account.get("currency", "")
+                console.print(
+                    f"[dim]  Balance: {account['balance']:,.2f} {currency}"
+                    f" | Equity: {account['equity']:,.2f} {currency}[/]"
+                )
         else:
             console.print("[bold red]✗ Cannot connect to MetaTrader 5. Make sure MT5 terminal is running.[/]")
         return success
@@ -519,6 +524,7 @@ def run_signal_cycle(
     """
     # Clean up expired cooldowns
     position_manager.cleanup_expired_cooldowns()
+    risk_guard = RiskGuard()
     timeout_closed_symbols: set[str] = set()
 
     # Sync broker state before evaluating symbols so external/manual closes
@@ -551,6 +557,7 @@ def run_signal_cycle(
             "trade_reversed": False,
             "trade_failed": False,
             "trade_correlation_blocked": False,
+            "trade_risk_blocked": False,
             "ml_drift_detected": False,
             "verified": 0,
             "auto_train_started": False,
@@ -784,13 +791,16 @@ def run_signal_cycle(
                         stats,
                         position_monitor=position_monitor,
                         size_multiplier=size_multiplier,
+                        risk_guard=risk_guard,
                     )
                     if not trade_was_placed:
                         # Trade was attempted but failed - store as not executed
                         blocked_reason = "cooldown" if stats.get("trade_cooldown") else (
                             "existing_position" if stats.get("trade_skipped") else (
                                 "correlation_limit" if stats.get("trade_correlation_blocked") else (
-                                    "execution_failed" if stats.get("trade_failed") else "unknown"
+                                    "risk_guard" if stats.get("trade_risk_blocked") else (
+                                        "execution_failed" if stats.get("trade_failed") else "unknown"
+                                    )
                                 )
                             )
                         )
@@ -826,6 +836,7 @@ def _handle_trade_decision(
     stats: dict,
     position_monitor: Optional[PositionMonitor] = None,
     size_multiplier: float = 1.0,
+    risk_guard: Optional[RiskGuard] = None,
 ) -> bool:
     """Evaluate and execute a trade based on position state.
 
@@ -841,6 +852,17 @@ def _handle_trade_decision(
 
     if position_monitor is not None:
         position_monitor.sync_positions()
+
+    # Account-level circuit breakers (daily loss / drawdown / loss streak)
+    if risk_guard is not None:
+        risk = risk_guard.check_account(client)
+        if not risk.allowed:
+            console.print(
+                f"  [red]⛔ Risk guard:[/] {risk.reason} "
+                f"({risk.details}) — skipping new trade"
+            )
+            stats["trade_risk_blocked"] = True
+            return False
 
     if position_manager.is_active(trade_signal.symbol):
         display_trade_skipped_cooldown(
@@ -916,6 +938,30 @@ def _handle_trade_decision(
         base_size = SETTINGS.get_trade_size(trade_signal.symbol)
         # Apply ML soft-zone size multiplier (reduces risk when ML is uncertain)
         size = max(0.01, round(base_size * size_multiplier, 4))
+
+        # Risk-based sizing with free-margin check (env: RISK_SIZING_ENABLED)
+        if risk_guard is not None and SETTINGS.risk_sizing_enabled:
+            sized, sizing_note = risk_guard.compute_position_size(
+                client,
+                trade_signal.symbol,
+                trade_signal.signal.value,
+                float(trade_signal.entry),
+                float(trade_signal.stop_loss),
+                fallback_size=size,
+            )
+            if sized <= 0:
+                console.print(
+                    f"  [red]⛔ Risk sizing:[/] {sizing_note} — skipping new trade"
+                )
+                stats["trade_risk_blocked"] = True
+                return False
+            if sized != size:
+                logger.info(
+                    "Risk sizing %s: %.4f -> %.4f lots (%s)",
+                    trade_signal.symbol, size, sized, sizing_note,
+                )
+            size = sized
+
         result = place_trade_unified(client, trade_signal, size=size)
 
         if result.success:

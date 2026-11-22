@@ -313,6 +313,18 @@ class Settings:
     # True, signals whose M5 MACD does not confirm the trend direction are
     # rejected — filters fakeout entries. Env: SIGNAL_REQUIRE_ENTRY_CONFIRM.
     require_entry_confirmation: bool = True
+    # ── Risk guard: block new trades on daily loss / drawdown / loss streaks ──
+    risk_guard_enabled: bool = False
+    risk_daily_loss_limit_pct: float = 3.0  # % of day-start balance; 0 = off
+    risk_max_drawdown_pct: float = 8.0      # % below equity peak; 0 = off
+    risk_max_consecutive_losses: int = 3    # 0 = off
+    # ── Risk-based position sizing ──
+    risk_sizing_enabled: bool = False
+    risk_per_trade_pct: float = 0.5         # % of equity risked per trade
+    risk_max_trade_size: float = 0.05       # hard lot cap (0 = no cap)
+    # If True, skip trades where even the broker minimum lot risks more than
+    # the per-trade budget. If False, clamp to min lot and log a warning.
+    risk_block_if_min_lot_exceeds_budget: bool = False
 
     def get_trade_size(self, symbol: str) -> float:
         """Get position size for a symbol. Falls back to DEFAULT."""
@@ -459,6 +471,18 @@ def load_settings() -> Settings:
     position_timeout_minutes = int(os.getenv("POSITION_TIMEOUT_MINUTES", "0"))
     # Hard gate: reject signals whose M5 momentum does not confirm direction.
     require_entry_confirmation = os.getenv("SIGNAL_REQUIRE_ENTRY_CONFIRM", "true").lower() == "true"
+
+    # Risk guard & position sizing
+    risk_guard_enabled = os.getenv("RISK_GUARD_ENABLED", "false").lower() == "true"
+    risk_daily_loss_limit_pct = float(os.getenv("RISK_DAILY_LOSS_LIMIT_PCT", "3.0"))
+    risk_max_drawdown_pct = float(os.getenv("RISK_MAX_DRAWDOWN_PCT", "8.0"))
+    risk_max_consecutive_losses = int(os.getenv("RISK_MAX_CONSECUTIVE_LOSSES", "3"))
+    risk_sizing_enabled = os.getenv("RISK_SIZING_ENABLED", "false").lower() == "true"
+    risk_per_trade_pct = float(os.getenv("RISK_PER_TRADE_PCT", "0.5"))
+    risk_max_trade_size = float(os.getenv("RISK_MAX_TRADE_SIZE", "0.05"))
+    risk_block_if_min_lot_exceeds_budget = (
+        os.getenv("RISK_BLOCK_IF_MIN_LOT_EXCEEDS_BUDGET", "false").lower() == "true"
+    )
 
     # Read all TRADE_SIZE_<SYMBOL> from env
     trade_sizes = {"DEFAULT": float(os.getenv("TRADE_SIZE_DEFAULT", "0.01"))}
@@ -621,6 +645,14 @@ def load_settings() -> Settings:
         position_timeout_enabled=position_timeout_enabled,
         position_timeout_minutes=position_timeout_minutes,
         require_entry_confirmation=require_entry_confirmation,
+        risk_guard_enabled=risk_guard_enabled,
+        risk_daily_loss_limit_pct=risk_daily_loss_limit_pct,
+        risk_max_drawdown_pct=risk_max_drawdown_pct,
+        risk_max_consecutive_losses=risk_max_consecutive_losses,
+        risk_sizing_enabled=risk_sizing_enabled,
+        risk_per_trade_pct=risk_per_trade_pct,
+        risk_max_trade_size=risk_max_trade_size,
+        risk_block_if_min_lot_exceeds_budget=risk_block_if_min_lot_exceeds_budget,
         trade_sizes=trade_sizes,
         sl_multipliers=sl_multipliers,
         tp_multipliers=tp_multipliers,

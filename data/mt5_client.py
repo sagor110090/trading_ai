@@ -390,7 +390,67 @@ class MT5Client:
             "margin": float(info.margin),
             "free_margin": float(info.margin_free),
             "profit": float(info.profit),
+            "currency": str(info.currency),
+            "login": int(info.login),
         }
+
+    def _resolve_broker_symbol(self, symbol: str):
+        """Resolve a logical symbol to the broker's symbol (suffix-aware).
+
+        Returns (broker_symbol, symbol_info) or (None, None).
+        """
+        self._ensure_connected()
+        mt5 = self._mt5
+        info = mt5.symbol_info(symbol)
+        if info is not None:
+            return symbol, info
+        for suffix in ("m", ".i", ".raw", ".pro", ".ecn", ".micro", ".mini"):
+            alt = f"{symbol}{suffix}"
+            info = mt5.symbol_info(alt)
+            if info is not None:
+                return alt, info
+        return None, None
+
+    def get_symbol_trade_params(self, symbol: str) -> Optional[dict]:
+        """Return the symbol parameters needed for risk sizing/margin checks."""
+        broker_symbol, info = self._resolve_broker_symbol(symbol)
+        if info is None:
+            return None
+        mt5 = self._mt5
+        tick = mt5.symbol_info_tick(broker_symbol)
+        if tick is None:
+            mt5.symbol_select(broker_symbol, True)
+            tick = mt5.symbol_info_tick(broker_symbol)
+        return {
+            "broker_symbol": broker_symbol,
+            "tick_size": float(info.trade_tick_size or info.point or 0.0),
+            "tick_value": float(info.trade_tick_value or 0.0),
+            "point": float(info.point or 0.0),
+            "volume_min": float(info.volume_min or 0.01),
+            "volume_max": float(info.volume_max or 100.0),
+            "volume_step": float(info.volume_step or 0.01),
+            "bid": float(tick.bid) if tick is not None else None,
+            "ask": float(tick.ask) if tick is not None else None,
+        }
+
+    def calc_margin(
+        self, side: str, symbol: str, volume: float, price: Optional[float] = None
+    ) -> Optional[float]:
+        """Estimate margin required for an order, in account currency."""
+        broker_symbol, info = self._resolve_broker_symbol(symbol)
+        if info is None:
+            return None
+        mt5 = self._mt5
+        if price is None:
+            tick = mt5.symbol_info_tick(broker_symbol)
+            if tick is None:
+                return None
+            price = tick.ask if side.upper() == "BUY" else tick.bid
+        order_type = (
+            mt5.ORDER_TYPE_BUY if side.upper() == "BUY" else mt5.ORDER_TYPE_SELL
+        )
+        margin = mt5.order_calc_margin(order_type, broker_symbol, float(volume), float(price))
+        return float(margin) if margin is not None else None
 
     def get_positions(self) -> list:
         """Get all open positions."""

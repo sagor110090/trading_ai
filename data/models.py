@@ -232,3 +232,22 @@ class TradeLog(Base):
             f"entry={self.entry_price} exit={self.exit_price} "
             f"pnl={self.final_pnl})"
         )
+
+
+class SystemState(Base):
+    """Persistent key/value store for runtime state.
+
+    Used by the risk guard to persist the equity peak across restarts
+    (e.g. key "peak_equity:412210591" -> "26855.0").
+    """
+
+    __tablename__ = "system_state"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, nullable=False
+    )
+
+    def __repr__(self) -> str:
+        return f"SystemState({self.key}={self.value})"
