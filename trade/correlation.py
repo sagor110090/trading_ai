@@ -25,6 +25,7 @@ CORRELATION_GROUPS = {
     ],
     "CRYPTO": [
         "BTCUSD",  # Bitcoin
+        "ETHUSD",  # Ethereum
     ],
 }
 

@@ -32,7 +32,7 @@ ASSET_CLASS_UNKNOWN = "unknown"
 
 # Symbol lists for each asset class (uppercase)
 # Crypto symbols trade 24/7 (no weekend gap, no weekly close)
-CRYPTO_SYMBOLS = {"BTCUSD"}
+CRYPTO_SYMBOLS = {"BTCUSD", "ETHUSD"}
 
 FOREX_SYMBOLS = set()
 

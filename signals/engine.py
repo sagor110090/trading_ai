@@ -143,7 +143,7 @@ def _pips_to_price(pips: float, symbol: Symbol, entry: float) -> float:
     - Bitcoin (BTCUSD): 1 pip = 0.01 (quotes to 2 decimals, e.g. 65432.15)
     """
     # Metals & crypto both quote to 2 decimals -> 1 pip = 0.01 price units
-    if symbol in [Symbol.XAUUSD, Symbol.BTCUSD]:
+    if symbol in [Symbol.XAUUSD, Symbol.BTCUSD, Symbol.ETHUSD]:
         return pips * 0.01
 
     return pips * 0.01
@@ -176,8 +176,8 @@ def _compute_stop_take(
             # Gold: ~0.15% SL / ~0.25% TP of entry (low volatility)
             sl_distance = entry * 0.0015
             tp_distance = entry * 0.0025
-        elif symbol == Symbol.BTCUSD:
-            # Bitcoin: ~1.5% SL / ~2.5% TP of entry (3-5x more volatile than gold)
+        elif symbol in (Symbol.BTCUSD, Symbol.ETHUSD):
+            # Crypto: ~1.5% SL / ~2.5% TP of entry (3-5x more volatile than gold)
             sl_distance = entry * 0.015
             tp_distance = entry * 0.025
         else:

@@ -10,6 +10,7 @@ class Symbol(str, Enum):
     XAUUSD = "XAUUSD"
     # Crypto
     BTCUSD = "BTCUSD"
+    ETHUSD = "ETHUSD"
 
 
 class Timeframe(str, Enum):
@@ -127,11 +128,16 @@ _SYMBOL_WEIGHT_DEFAULTS: dict[str, SignalWeights] = {
     "BTCUSD": SignalWeights(
         ema_trend=40.0, rsi=10.0, macd=10.0, atr=5.0, structure=20.0, momentum=15.0,
     ),
+    # ETHUSD uses the same crypto profile as BTCUSD (trend + momentum heavy).
+    "ETHUSD": SignalWeights(
+        ema_trend=40.0, rsi=10.0, macd=10.0, atr=5.0, structure=20.0, momentum=15.0,
+    ),
 }
 
 _SYMBOL_THRESHOLD_DEFAULTS: dict[str, SignalThresholds] = {
     "XAUUSD": SignalThresholds(buy_threshold=40.0, sell_threshold=40.0),
     "BTCUSD": SignalThresholds(buy_threshold=42.0, sell_threshold=42.0),
+    "ETHUSD": SignalThresholds(buy_threshold=42.0, sell_threshold=42.0),
 }
 
 
@@ -325,6 +331,8 @@ class Settings:
     risk_sizing_enabled: bool = False
     risk_per_trade_pct: float = 0.5         # % of equity risked per trade
     risk_max_trade_size: float = 0.05       # hard lot cap (0 = no cap)
+    # Per-symbol hard caps (env RISK_MAX_TRADE_SIZE_<SYMBOL>), e.g. BTCUSD 0.02
+    risk_max_trade_size_overrides: dict = field(default_factory=lambda: {})
     # If True, skip trades where even the broker minimum lot risks more than
     # the per-trade budget. If False, clamp to min lot and log a warning.
     risk_block_if_min_lot_exceeds_budget: bool = False
@@ -332,6 +340,12 @@ class Settings:
     def get_trade_size(self, symbol: str) -> float:
         """Get position size for a symbol. Falls back to DEFAULT."""
         return self.trade_sizes.get(symbol, self.trade_sizes.get("DEFAULT", 0.01))
+
+    def get_max_trade_size(self, symbol: str) -> float:
+        """Hard lot cap for a symbol. 0 means no cap."""
+        return self.risk_max_trade_size_overrides.get(
+            symbol, self.risk_max_trade_size
+        )
 
     def get_signal_weights(self, symbol: str) -> SignalWeights:
         """Get factor weights for a symbol.
@@ -487,6 +501,15 @@ def load_settings() -> Settings:
     risk_block_if_min_lot_exceeds_budget = (
         os.getenv("RISK_BLOCK_IF_MIN_LOT_EXCEEDS_BUDGET", "false").lower() == "true"
     )
+    # Per-symbol hard lot caps: RISK_MAX_TRADE_SIZE_<SYMBOL>=lots
+    risk_max_trade_size_overrides: dict = {}
+    for key, value in os.environ.items():
+        if key.startswith("RISK_MAX_TRADE_SIZE_"):
+            symbol_name = key[len("RISK_MAX_TRADE_SIZE_"):]
+            try:
+                risk_max_trade_size_overrides[symbol_name] = float(value)
+            except ValueError:
+                pass
 
     # Read all TRADE_SIZE_<SYMBOL> from env
     trade_sizes = {"DEFAULT": float(os.getenv("TRADE_SIZE_DEFAULT", "0.01"))}
@@ -657,6 +680,7 @@ def load_settings() -> Settings:
         risk_sizing_enabled=risk_sizing_enabled,
         risk_per_trade_pct=risk_per_trade_pct,
         risk_max_trade_size=risk_max_trade_size,
+        risk_max_trade_size_overrides=risk_max_trade_size_overrides,
         risk_block_if_min_lot_exceeds_budget=risk_block_if_min_lot_exceeds_budget,
         trade_sizes=trade_sizes,
         sl_multipliers=sl_multipliers,

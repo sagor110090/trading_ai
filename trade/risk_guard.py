@@ -290,8 +290,9 @@ class RiskGuard:
         lots = _floor_to_step(lots, vol_step)
 
         cap = vol_max
-        if self.settings.risk_max_trade_size > 0:
-            cap = min(cap, self.settings.risk_max_trade_size)
+        max_trade_size = self.settings.get_max_trade_size(symbol)
+        if max_trade_size > 0:
+            cap = min(cap, max_trade_size)
         lots = min(lots, cap)
 
         if lots < vol_min:

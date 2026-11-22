@@ -27,6 +27,7 @@ _TIMEFRAME_MAP: dict[Timeframe, str] = {
 _SYMBOL_MAP: dict[Symbol, str] = {
     Symbol.XAUUSD: "XAUUSD",
     Symbol.BTCUSD: "BTCUSD",
+    Symbol.ETHUSD: "ETHUSD",
 }
 
 # Suffixes tried when the base symbol name isn't found. "m" first because
