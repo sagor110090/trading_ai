@@ -11,6 +11,8 @@ class Symbol(str, Enum):
     # Crypto
     BTCUSD = "BTCUSD"
     ETHUSD = "ETHUSD"
+    # Forex majors
+    EURUSD = "EURUSD"
 
 
 class Timeframe(str, Enum):
@@ -298,6 +300,7 @@ class Settings:
     max_positions_per_group: dict = field(default_factory=lambda: {
         "METALS": 1,
         "CRYPTO": 1,
+        "FOREX_MAJOR": 1,
     })
     trade_mode: TradeMode = TradeMode.DAY_TRADING
     auto_trade: bool = False
@@ -587,6 +590,7 @@ def load_settings() -> Settings:
     max_positions_per_group = {
         "METALS": int(os.getenv("MAX_POSITIONS_METALS", "1")),
         "CRYPTO": int(os.getenv("MAX_POSITIONS_CRYPTO", "1")),
+        "FOREX_MAJOR": int(os.getenv("MAX_POSITIONS_FOREX_MAJOR", "1")),
     }
 
     # Per-symbol factor-weight overrides: SYMBOL_WEIGHT_<SYMBOL>_<FACTOR>=value

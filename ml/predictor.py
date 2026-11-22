@@ -35,6 +35,7 @@ MIN_ENSEMBLE_AUC = 0.62
 _MODEL_LIBRARY_MAP = {
     "xgboost": "xgboost",
     "catboost": "catboost",
+    "lightgbm": "lightgbm",
     "histgbrt": "sklearn.ensemble",  # HistGradientBoosting is part of sklearn
 }
 

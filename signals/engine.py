@@ -146,7 +146,8 @@ def _pips_to_price(pips: float, symbol: Symbol, entry: float) -> float:
     if symbol in [Symbol.XAUUSD, Symbol.BTCUSD, Symbol.ETHUSD]:
         return pips * 0.01
 
-    return pips * 0.01
+    # Forex majors quote to 4/5 decimals -> 1 pip = 0.0001 price units
+    return pips * 0.0001
 
 
 def _compute_stop_take(
@@ -180,6 +181,10 @@ def _compute_stop_take(
             # Crypto: ~1.5% SL / ~2.5% TP of entry (3-5x more volatile than gold)
             sl_distance = entry * 0.015
             tp_distance = entry * 0.025
+        elif symbol == Symbol.EURUSD:
+            # Forex major: ~0.10% SL / ~0.20% TP of entry
+            sl_distance = entry * 0.001
+            tp_distance = entry * 0.002
         else:
             sl_distance = entry * 0.02
             tp_distance = entry * 0.03

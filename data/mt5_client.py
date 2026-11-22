@@ -28,6 +28,7 @@ _SYMBOL_MAP: dict[Symbol, str] = {
     Symbol.XAUUSD: "XAUUSD",
     Symbol.BTCUSD: "BTCUSD",
     Symbol.ETHUSD: "ETHUSD",
+    Symbol.EURUSD: "EURUSD",
 }
 
 # Suffixes tried when the base symbol name isn't found. "m" first because

@@ -1042,7 +1042,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--symbol", type=str, default=None,
-        choices=["XAUUSD", "BTCUSD", "ETHUSD"],
+        choices=["XAUUSD", "BTCUSD", "ETHUSD", "EURUSD"],
         help="Single symbol to process (default: from .env SYMBOLS)"
     )
     parser.add_argument(

@@ -27,6 +27,9 @@ CORRELATION_GROUPS = {
         "BTCUSD",  # Bitcoin
         "ETHUSD",  # Ethereum
     ],
+    "FOREX_MAJOR": [
+        "EURUSD",  # Euro / US Dollar
+    ],
 }
 
 
