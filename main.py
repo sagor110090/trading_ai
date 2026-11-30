@@ -745,14 +745,26 @@ def run_signal_cycle(
 
                     # Even for duplicates, check if we should reverse
                     if SETTINGS.auto_trade and should_trade:
-                        _handle_trade_decision(
+                        placed = _handle_trade_decision(
                             client,
                             trade_signal,
                             position_manager,
                             stats,
                             position_monitor=position_monitor,
                             size_multiplier=size_multiplier,
+                            risk_guard=risk_guard,
                         )
+                        # Duplicate signals are normally not stored, but if one
+                        # actually becomes a live trade we must persist it for
+                        # audit/ML (otherwise executed trades have no signal row).
+                        if placed:
+                            ml_prob = (
+                                stats["ml_prediction"].probability
+                                if stats.get("ml_prediction") else None
+                            )
+                            _store_signal(
+                                trade_signal, executed=True, ml_probability=ml_prob
+                            )
                     elif SETTINGS.auto_trade and not should_trade:
                         display_trade_blocked("ML filter")
                         stats["trade_blocked"] = True
@@ -977,7 +989,8 @@ def _handle_trade_decision(
                 position_monitor.tp_tracker.add_position(
                     symbol=normalized_symbol,
                     direction=trade_signal.signal.value,
-                    entry_price=float(result.stop_level) if result.stop_level else trade_signal.stop_loss,
+                    # Use the broker's actual fill price — never the SL level.
+                    entry_price=float(result.entry_level) if result.entry_level else float(trade_signal.entry),
                     stop_loss=float(result.stop_level) if result.stop_level else trade_signal.stop_loss,
                     take_profit=float(result.profit_level) if result.profit_level else trade_signal.take_profit,
                     size=size,

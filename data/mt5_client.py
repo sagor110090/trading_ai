@@ -581,7 +581,9 @@ def place_order(
 ) -> Optional[int]:
     """Place an order on MT5.
 
-    Returns order ticket if successful, None otherwise.
+    Returns (ticket, execution_price) if successful, None otherwise.
+    The execution price is the broker's actual fill (result.price), which can
+    differ from the requested price — callers must use it for tracking.
     """
     import MetaTrader5 as mt5
 
@@ -705,9 +707,12 @@ def place_order(
         )
         return None
 
-    logger.info("Order placed: %s %s @ %s, ticket=%d",
-                order_type, broker_symbol, price, result.order)
-    return result.order
+    fill_price = float(getattr(result, "price", 0.0) or 0.0)
+    logger.info(
+        "Order placed: %s %s requested=%s filled=%s, ticket=%d",
+        order_type, broker_symbol, price, fill_price or "n/a", result.order,
+    )
+    return int(result.order), fill_price
 
 
 def close_position(ticket: int) -> bool:

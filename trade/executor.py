@@ -49,6 +49,9 @@ class OrderResult:
     size: float
     stop_level: Optional[float]
     profit_level: Optional[float]
+    # Actual execution price reported by the broker (NOT the requested/signal
+    # entry). The position tracker must use this for TP-progress and P&L.
+    entry_level: Optional[float] = None
     error: Optional[str] = None
 
 
@@ -188,7 +191,7 @@ def mt5_place_trade(
     stop_level, profit_level = _adjust_mt5_market_levels(client, signal)
 
     # Place the order
-    ticket = mt5_place_order(
+    placed = mt5_place_order(
         symbol=symbol,
         order_type=signal.signal.value,
         volume=size,
@@ -197,8 +200,19 @@ def mt5_place_trade(
         comment=f"AI {signal.signal.value} {symbol}",
     )
 
-    if ticket:
-        logger.info("Order placed on MT5: ticket=%d", ticket)
+    if placed:
+        ticket, fill_price = placed
+        # Fallback: if order_send did not report a price, read the opened
+        # position's actual entry from the broker.
+        if not fill_price:
+            try:
+                for pos in client.get_positions():
+                    if str(pos.get("ticket")) == str(ticket):
+                        fill_price = float(pos.get("price_open"))
+                        break
+            except Exception as exc:
+                logger.warning("Could not resolve fill price for ticket %s: %s", ticket, exc)
+        logger.info("Order placed on MT5: ticket=%d fill=%.5f", ticket, fill_price or 0.0)
         return OrderResult(
             success=True,
             deal_reference=str(ticket),
@@ -207,6 +221,7 @@ def mt5_place_trade(
             size=size,
             stop_level=stop_level,
             profit_level=profit_level,
+            entry_level=fill_price,
         )
     else:
         return OrderResult(
