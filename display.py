@@ -203,7 +203,7 @@ def display_trade_skipped_cooldown(symbol: str, remaining_min: float) -> None:
 def display_signal_skipped_cooldown(symbol: str, remaining_min: float) -> None:
     """Show that signal generation was skipped due to cooldown."""
     console.print(
-        f"  [yellow]⏭  Signal skipped: loss cooldown for {symbol} "
+        f"  [yellow]⏭  Signal skipped: cooldown for {symbol} "
         f"({remaining_min:.0f} min remaining)[/]"
     )
 

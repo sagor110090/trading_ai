@@ -124,9 +124,25 @@ class PositionMonitor:
             if tracker is None:
                 continue
 
-            # Store externally closed position info for cooldown registration
+            # Resolve the broker's actual close price and realized P&L so the
+            # cooldown reflects WIN/LOSS instead of assuming every external
+            # close was a loss.
             normalized_symbol = normalize_symbol(tracker.symbol)
-            close_reason, reason_text = self._classify_external_close(tracker)
+            close_info = None
+            info_getter = getattr(self.client, "get_closed_position_info", None)
+            if callable(info_getter):
+                try:
+                    close_info = info_getter(key)
+                except Exception as exc:
+                    logger.warning("Could not fetch close info for %s: %s", key, exc)
+
+            realized_pnl = close_info.get("pnl") if close_info else None
+            exit_price = ((close_info.get("exit_price") if close_info else None) or 0.0)
+            if realized_pnl is not None:
+                close_reason, reason_text = self._classify_close_by_pnl(realized_pnl)
+            else:
+                close_reason, reason_text = self._classify_external_close(tracker)
+
             if self._on_position_closed:
                 self._on_position_closed(
                     symbol=normalized_symbol,
@@ -143,19 +159,24 @@ class PositionMonitor:
                 "tp": tracker.take_profit,
                 "close_reason": close_reason,
                 "reason_text": reason_text,
+                "pnl": realized_pnl,
             })
 
             final_stats = self.tp_tracker.close_position(
                 tracker.symbol, tracker.direction,
-                exit_price=0,  # Unknown - position closed externally
+                exit_price=exit_price if exit_price else tracker.entry_price,
                 reason=close_reason,
                 deal_id=key,
             )
             if final_stats:
+                if realized_pnl is not None:
+                    final_stats["pnl"] = realized_pnl
+                    if exit_price:
+                        final_stats["exit"] = exit_price
                 self._log_trade(final_stats, normalize_symbol(tracker.symbol))
             logger.info(
-                "Stopped tracking (external close): key=%s %s %s reason=%s - will register cooldown",
-                key, tracker.direction, tracker.symbol, close_reason,
+                "Stopped tracking (external close): key=%s %s %s reason=%s pnl=%s - will register cooldown",
+                key, tracker.direction, tracker.symbol, close_reason, realized_pnl,
             )
 
         self._synced_with_broker = True
@@ -195,7 +216,7 @@ class PositionMonitor:
                 direction=closed["direction"],
                 tp_progress=0.0,
                 strength_score=None,
-                pnl=None,
+                pnl=closed.get("pnl"),
                 deal_id=closed["deal_id"],
             ))
 
@@ -568,14 +589,32 @@ class PositionMonitor:
                 deal_id=str(pos.deal_id),
                 source="position_monitor_strength",
             )
+        # Resolve the broker's actual fill for the close (CloseResult may not
+        # include it), so trade_log stores a real exit price and P&L.
+        close_info = None
+        info_getter = getattr(self.client, "get_closed_position_info", None)
+        if callable(info_getter):
+            try:
+                close_info = info_getter(str(pos.deal_id))
+            except Exception as exc:
+                logger.warning("Could not fetch close info for %s: %s", pos.deal_id, exc)
+
+        exit_price = (
+            (close_info.get("exit_price") if close_info else None)
+            or close_result.close_level
+            or pos.level
+        )
         final_stats = self.tp_tracker.close_position(
             normalized_symbol, pos.direction,
-            exit_price=close_result.close_level or pos.level,
+            exit_price=exit_price,
             reason=f"strength_exit:{decision.reason[:50]}",
             deal_id=str(pos.deal_id),
         )
 
         if final_stats:
+            if close_info and close_info.get("pnl") is not None:
+                final_stats["pnl"] = close_info["pnl"]
+                final_stats["exit"] = exit_price
             self._log_trade(final_stats, normalized_symbol)
 
         logger.info(
@@ -601,6 +640,19 @@ class PositionMonitor:
                 return "sl_close", "Stop loss hit at broker"
 
         return "external_close", "Position closed externally (broker or manual close)"
+
+    @staticmethod
+    def _classify_close_by_pnl(pnl: float) -> tuple[str, str]:
+        """Classify a broker close by actual realized P&L (account currency).
+
+        This is authoritative: a profitable partial/manual close must get a WIN
+        cooldown, not the default loss cooldown for "external_close".
+        """
+        if pnl > 0:
+            return "win", "Closed at broker at profit"
+        if pnl < 0:
+            return "loss", "Closed at broker at loss"
+        return "breakeven", "Closed at broker at breakeven"
 
     def _log_trade(self, stats: dict, normalized_symbol: Optional[str] = None) -> None:
         """Log trade statistics to database.

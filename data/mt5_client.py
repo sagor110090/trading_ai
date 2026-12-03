@@ -545,6 +545,62 @@ class MT5Client:
         trades.sort(key=lambda item: item[1], reverse=True)
         return trades[:limit]
 
+    def get_closed_position_info(self, ticket, lookback_days: int = 7) -> Optional[dict]:
+        """Return the actual close price and realized P&L for a closed position.
+
+        Uses MT5 deal history filtered by position_id, so the result is in
+        ACCOUNT currency and includes commissions/swaps. Returns None when the
+        history is unavailable or the position has no closing deals.
+        """
+        self._ensure_connected()
+        mt5 = self._mt5
+        now = datetime.now(timezone.utc)
+        from_ts = int((now - timedelta(days=lookback_days)).timestamp())
+        to_ts = int(now.timestamp()) + 60
+        deals = mt5.history_deals_get(from_ts, to_ts)
+        if deals is None:
+            return None
+        pos_id = int(ticket)
+        closing_entries = {
+            mt5.DEAL_ENTRY_OUT,
+            mt5.DEAL_ENTRY_OUT_BY,
+            mt5.DEAL_ENTRY_INOUT,
+        }
+        closes = []
+        total_pnl = 0.0
+        for deal in deals:
+            if int(getattr(deal, "position_id", 0) or 0) != pos_id:
+                continue
+            total_pnl += (
+                float(deal.profit)
+                + float(deal.swap)
+                + float(deal.commission)
+                + float(getattr(deal, "fee", 0.0) or 0.0)
+            )
+            if (
+                deal.entry in closing_entries
+                and deal.type in (mt5.DEAL_TYPE_BUY, mt5.DEAL_TYPE_SELL)
+            ):
+                closes.append(deal)
+        if not closes:
+            return None
+        volume = sum(float(d.volume) for d in closes)
+        exit_price = (
+            sum(float(d.price) * float(d.volume) for d in closes) / volume
+            if volume > 0
+            else None
+        )
+        closed_at = max(
+            datetime.fromtimestamp(int(d.time), tz=timezone.utc).replace(tzinfo=None)
+            for d in closes
+        )
+        return {
+            "exit_price": exit_price,
+            "pnl": total_pnl,
+            "closed_at": closed_at,
+            "volume": volume,
+        }
+
     def get_positions(self) -> list:
         """Get all open positions."""
         self._ensure_connected()
