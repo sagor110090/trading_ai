@@ -330,6 +330,15 @@ class Settings:
     # After a loss streak, pause new trades for this many hours (0 = until
     # manual reset). Prevents a permanent deadlock with no new trades closing.
     risk_streak_pause_hours: float = 6.0
+    # ── Trailing stop (TP-progress based) ──
+    trailing_stop_enabled: bool = True
+    trailing_breakeven_progress: float = 0.40
+    trailing_step1_progress: float = 0.60  # SL -> 40% of TP distance
+    trailing_step2_progress: float = 0.80  # SL -> 60% of TP distance
+    trailing_step3_progress: float = 0.95  # SL -> 80% of TP distance
+    # Lock this fraction of the ORIGINAL risk beyond entry at breakeven,
+    # to cover commission/spread (0.0 = exactly entry).
+    trailing_breakeven_buffer_r: float = 0.0
     # ── Risk-based position sizing ──
     risk_sizing_enabled: bool = False
     risk_per_trade_pct: float = 0.5         # % of equity risked per trade
@@ -498,6 +507,12 @@ def load_settings() -> Settings:
     risk_max_drawdown_pct = float(os.getenv("RISK_MAX_DRAWDOWN_PCT", "8.0"))
     risk_max_consecutive_losses = int(os.getenv("RISK_MAX_CONSECUTIVE_LOSSES", "3"))
     risk_streak_pause_hours = float(os.getenv("RISK_STREAK_PAUSE_HOURS", "6.0"))
+    trailing_stop_enabled = os.getenv("TRAILING_STOP_ENABLED", "true").lower() == "true"
+    trailing_breakeven_progress = float(os.getenv("TRAILING_BREAKEVEN_PROGRESS", "0.40"))
+    trailing_step1_progress = float(os.getenv("TRAILING_STEP1_PROGRESS", "0.60"))
+    trailing_step2_progress = float(os.getenv("TRAILING_STEP2_PROGRESS", "0.80"))
+    trailing_step3_progress = float(os.getenv("TRAILING_STEP3_PROGRESS", "0.95"))
+    trailing_breakeven_buffer_r = float(os.getenv("TRAILING_BREAKEVEN_BUFFER_R", "0.0"))
     risk_sizing_enabled = os.getenv("RISK_SIZING_ENABLED", "false").lower() == "true"
     risk_per_trade_pct = float(os.getenv("RISK_PER_TRADE_PCT", "0.5"))
     risk_max_trade_size = float(os.getenv("RISK_MAX_TRADE_SIZE", "0.05"))
@@ -681,6 +696,12 @@ def load_settings() -> Settings:
         risk_max_drawdown_pct=risk_max_drawdown_pct,
         risk_max_consecutive_losses=risk_max_consecutive_losses,
         risk_streak_pause_hours=risk_streak_pause_hours,
+        trailing_stop_enabled=trailing_stop_enabled,
+        trailing_breakeven_progress=trailing_breakeven_progress,
+        trailing_step1_progress=trailing_step1_progress,
+        trailing_step2_progress=trailing_step2_progress,
+        trailing_step3_progress=trailing_step3_progress,
+        trailing_breakeven_buffer_r=trailing_breakeven_buffer_r,
         risk_sizing_enabled=risk_sizing_enabled,
         risk_per_trade_pct=risk_per_trade_pct,
         risk_max_trade_size=risk_max_trade_size,

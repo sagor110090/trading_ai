@@ -35,6 +35,68 @@ from trade.tp_tracker import TPProgress, TPProgressTracker
 logger = logging.getLogger(__name__)
 
 
+def compute_trailing_target(
+    direction: str,
+    entry: float,
+    take_profit: float,
+    current_sl: Optional[float],
+    tp_progress: float,
+    original_risk: float,
+    *,
+    breakeven_progress: float,
+    step1_progress: float,
+    step2_progress: float,
+    step3_progress: float,
+    breakeven_buffer_r: float,
+) -> Optional[float]:
+    """Return a tighter protective stop level, or None if no move is due.
+
+    Levels (fractions of TP distance):
+      >= breakeven_progress -> entry +/- buffer
+      >= step1_progress     -> 40% of TP distance
+      >= step2_progress     -> 60% of TP distance
+      >= step3_progress     -> 80% of TP distance
+
+    The breakeven buffer locks `breakeven_buffer_r` x the original risk beyond
+    entry so a scratch exit covers commission/spread.
+    """
+    if tp_progress < breakeven_progress:
+        return None
+    if original_risk < 0:
+        original_risk = 0.0
+
+    direction = direction.upper()
+    if direction == "BUY":
+        if take_profit <= entry:
+            return None
+        tp_distance = take_profit - entry
+        if tp_progress >= step3_progress:
+            target = entry + tp_distance * 0.80
+        elif tp_progress >= step2_progress:
+            target = entry + tp_distance * 0.60
+        elif tp_progress >= step1_progress:
+            target = entry + tp_distance * 0.40
+        else:
+            target = entry + original_risk * breakeven_buffer_r
+        current = current_sl if current_sl and current_sl > 0 else entry
+        return target if target > current + 1e-5 else None
+
+    # SELL
+    if take_profit >= entry:
+        return None
+    tp_distance = entry - take_profit
+    if tp_progress >= step3_progress:
+        target = entry - tp_distance * 0.80
+    elif tp_progress >= step2_progress:
+        target = entry - tp_distance * 0.60
+    elif tp_progress >= step1_progress:
+        target = entry - tp_distance * 0.40
+    else:
+        target = entry - original_risk * breakeven_buffer_r
+    current = current_sl if current_sl and current_sl > 0 else entry
+    return target if target < current - 1e-5 else None
+
+
 @dataclass
 class MonitorDecision:
     """Decision made by position monitor."""
@@ -398,78 +460,46 @@ class PositionMonitor:
 
         Only moves SL in the protective direction (tighter).
         """
-        if tracked is None or tp_progress < 0.40:
+        if not SETTINGS.trailing_stop_enabled:
+            return None
+        if tracked is None or tp_progress < SETTINGS.trailing_breakeven_progress:
             return None
 
         entry = tracked.entry_price
-        sl = tracked.stop_loss
-        tp = tracked.take_profit
-        direction = pos.direction.upper()
+        current_sl = tracked.stop_loss
+        original_risk = abs(
+            entry - (tracked.original_stop_loss or tracked.stop_loss)
+        )
+        target_sl = compute_trailing_target(
+            pos.direction,
+            entry,
+            tracked.take_profit,
+            current_sl,
+            tp_progress,
+            original_risk,
+            breakeven_progress=SETTINGS.trailing_breakeven_progress,
+            step1_progress=SETTINGS.trailing_step1_progress,
+            step2_progress=SETTINGS.trailing_step2_progress,
+            step3_progress=SETTINGS.trailing_step3_progress,
+            breakeven_buffer_r=SETTINGS.trailing_breakeven_buffer_r,
+        )
+        if target_sl is None:
+            return None
 
-        if direction == "BUY":
-            if tp <= entry:
-                return None
-            tp_distance = tp - entry
-            if tp_progress >= 0.95:
-                target_sl = entry + tp_distance * 0.80
-            elif tp_progress >= 0.80:
-                target_sl = entry + tp_distance * 0.60
-            elif tp_progress >= 0.60:
-                target_sl = entry + tp_distance * 0.40
-            else:
-                target_sl = entry  # breakeven
-
-            # Only move SL up (tighter for BUY)
-            # If no SL set, use entry as baseline so breakeven triggers
-            current_sl = sl if sl and sl > 0 else entry
-            if target_sl <= current_sl + 0.00001:  # small buffer for float comparison
-                return None
-
-            logger.info(
-                "Trailing stop: %s %s SL %.2f -> %.2f (TP progress: %.1f%%)",
-                direction, pos.epic, current_sl, target_sl, tp_progress * 100,
-            )
-            return MonitorDecision(
-                action="trail_stop",
-                reason=f"Trailing stop: SL {current_sl:.2f} -> {target_sl:.2f} (TP {tp_progress:.1%})",
-                symbol=pos.epic,
-                direction=pos.direction,
-                tp_progress=tp_progress,
-                pnl=pos.upl,
-                new_sl=target_sl,
-            )
-        else:  # SELL
-            if tp >= entry:
-                return None
-            tp_distance = entry - tp
-            if tp_progress >= 0.95:
-                target_sl = entry - tp_distance * 0.80
-            elif tp_progress >= 0.80:
-                target_sl = entry - tp_distance * 0.60
-            elif tp_progress >= 0.60:
-                target_sl = entry - tp_distance * 0.40
-            else:
-                target_sl = entry  # breakeven
-
-            # Only move SL down (tighter for SELL)
-            # If no SL set, use entry as baseline so breakeven triggers
-            current_sl = sl if sl and sl > 0 else entry
-            if target_sl >= current_sl - 0.00001:  # small buffer for float comparison
-                return None
-
-            logger.info(
-                "Trailing stop: %s %s SL %.2f -> %.2f (TP progress: %.1f%%)",
-                direction, pos.epic, current_sl, target_sl, tp_progress * 100,
-            )
-            return MonitorDecision(
-                action="trail_stop",
-                reason=f"Trailing stop: SL {current_sl:.2f} -> {target_sl:.2f} (TP {tp_progress:.1%})",
-                symbol=pos.epic,
-                direction=pos.direction,
-                tp_progress=tp_progress,
-                pnl=pos.upl,
-                new_sl=target_sl,
-            )
+        current = current_sl if current_sl and current_sl > 0 else entry
+        logger.info(
+            "Trailing stop: %s %s SL %.2f -> %.2f (TP progress: %.1f%%)",
+            pos.direction.upper(), pos.epic, current, target_sl, tp_progress * 100,
+        )
+        return MonitorDecision(
+            action="trail_stop",
+            reason=f"Trailing stop: SL {current:.2f} -> {target_sl:.2f} (TP {tp_progress:.1%})",
+            symbol=pos.epic,
+            direction=pos.direction,
+            tp_progress=tp_progress,
+            pnl=pos.upl,
+            new_sl=target_sl,
+        )
 
     def _execute_trail_stop(self, pos: OpenPosition, decision: MonitorDecision) -> None:
         """Move stop loss to protect profits."""
